@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+
+# Environment
+.env
+venv/
+
+# Streamlit
+.streamlit/
+
+# FAISS
+*.faiss
+*.pkl
+
+# OS
+.DS_Store
+Thumbs.db
