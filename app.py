@@ -1,27 +1,39 @@
 # Importing libraries
 import os
 import tempfile
-from dotenv import load_dotenv
+
 import streamlit as st
+from dotenv import load_dotenv
 from google import genai
 from langchain_community.document_loaders import PyPDFLoader
-from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import FAISS
+from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-# Load API Key
+# Streamlit page (this must be the first Streamlit command)
+st.set_page_config(
+    page_title="Intelligent Document Assistant",
+    page_icon="📄",
+    layout="wide",
+)
+
+# Settings
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 200
+TOP_K = 3
+MODEL_NAME = "gemini-2.5-flash"
+EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+
+# Load API key
 load_dotenv()
 
 API_KEY = os.getenv("GEMINI_API_KEY")
 
 if not API_KEY:
-    st.error("❌ GEMINI_API_KEY not found.")
+    st.error("GEMINI_API_KEY not found. Add it to a .env file (see README).")
     st.stop()
 
 client = genai.Client(api_key=API_KEY)
-
-# Streamlit Page
-st.set_page_config(page_title="Intelligent Document Assistant", page_icon="📄", layout="wide")
 
 st.title("📄 Intelligent Document Assistant")
 
@@ -30,33 +42,40 @@ Upload any PDF document and ask questions about it using
 **Google Gemini + FAISS + RAG**.
 """)
 
+
+# Load the embedding model only once
+@st.cache_resource
+def load_embeddings():
+    return HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+
+
 # Process PDF
 def process_pdf(uploaded_file):
 
     # Save PDF temporarily
     with tempfile.NamedTemporaryFile(delete=False, suffix=".pdf") as temp:
-
         temp.write(uploaded_file.getbuffer())
-
         pdf_path = temp.name
 
-    # Load PDF
-    loader = PyPDFLoader(pdf_path)
-
-    documents = loader.load()
+    # Load PDF, then delete the temporary file
+    try:
+        documents = PyPDFLoader(pdf_path).load()
+    finally:
+        os.remove(pdf_path)
 
     # Split document
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE, chunk_overlap=CHUNK_OVERLAP
+    )
     chunks = splitter.split_documents(documents)
 
-    # Embeddings
-    embeddings = HuggingFaceEmbeddings(model_name="sentence-transformers/all-MiniLM-L6-v2")
+    # Scanned PDFs have no text to search
+    if not any(chunk.page_content.strip() for chunk in chunks):
+        return None
 
-    # Create FAISS
-    vector_db = FAISS.from_documents(chunks, embeddings)
+    # Create FAISS vector database
+    return FAISS.from_documents(chunks, load_embeddings())
 
-    return vector_db
 
 # Prompt
 def create_prompt(context, question):
@@ -80,17 +99,20 @@ Question:
 
 Answer:
 """
-    
+
+
 # Question Answering
 def ask_question(question, vector_db):
 
-    retrieved_docs = vector_db.similarity_search(query=question, k=3)
+    retrieved_docs = vector_db.similarity_search(query=question, k=TOP_K)
 
     context = "\n\n".join(doc.page_content for doc in retrieved_docs)
 
     prompt = create_prompt(context, question)
 
-    response = client.models.generate_content(model="gemini-2.5-flash", contents=prompt)
+    response = client.models.generate_content(
+        model=MODEL_NAME, contents=prompt
+    )
 
     pages = []
 
@@ -103,8 +125,9 @@ def ask_question(question, vector_db):
 
     return {
         "answer": response.text,
-        "pages": pages
+        "pages": pages,
     }
+
 
 # Session State
 if "vector_db" not in st.session_state:
@@ -132,10 +155,13 @@ if process_button:
     else:
 
         with st.spinner("Processing..."):
+            vector_db = process_pdf(uploaded_file)
 
-            st.session_state.vector_db = process_pdf(uploaded_file)
-
-        st.success("✅ PDF processed successfully.")
+        if vector_db is None:
+            st.error("No text found. Scanned PDFs are not supported.")
+        else:
+            st.session_state.vector_db = vector_db
+            st.success("✅ PDF processed successfully.")
 
 # Ask Question
 st.header("💬 Ask a Question")
@@ -154,16 +180,18 @@ if st.button("🚀 Generate Answer"):
 
     else:
 
-        with st.spinner("Generating Answer..."):
+        try:
+            with st.spinner("Generating Answer..."):
+                result = ask_question(question, st.session_state.vector_db)
 
-            result = ask_question(question, st.session_state.vector_db)
+            st.subheader("🤖 Answer")
 
-        st.subheader("🤖 Answer")
+            st.write(result["answer"])
 
-        st.write(result["answer"])
+            with st.expander("📚 Source Pages"):
 
-        with st.expander("📚 Source Pages"):
+                for page in result["pages"]:
+                    st.write(f"📄 Page {page}")
 
-            for page in result["pages"]:
-                st.write(f"📄 Page {page}")
-        
+        except Exception as error:
+            st.error(f"Could not generate an answer: {error}")

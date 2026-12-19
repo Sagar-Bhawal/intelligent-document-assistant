@@ -16,3 +16,6 @@ venv/
 # OS
 .DS_Store
 Thumbs.db
+
+faiss_index/
+.ipynb_checkpoints/
